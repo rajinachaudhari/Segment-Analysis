@@ -39,7 +39,7 @@ def generate_users(n=CFG["N_USERS"]):
         "account_type": np.random.choice(['CUSTOMER','AGENT'], size=n, p=[0.97,0.03])
     })
 
-    df.to_parquet(CFG["OUTPUT_DIR"] / "users.parquet", index=False)
+    # df.to_parquet(CFG["OUTPUT_DIR"] / "users.parquet", index=False)
     return df
 
 # -------------------------------
@@ -65,7 +65,7 @@ def generate_wallets(users_df):
         "is_frozen": np.random.choice([True, False], size=n, p=[0.02, 0.98])
     })
 
-    df.to_parquet(CFG["OUTPUT_DIR"] / "wallets.parquet", index=False)
+    # df.to_parquet(CFG["OUTPUT_DIR"] / "wallets.parquet", index=False)
     return df
 
 # -------------------------------
@@ -106,7 +106,7 @@ def generate_transactions(users_df):
             })
 
     df = pd.DataFrame(rows)
-    df.to_parquet(CFG["OUTPUT_DIR"] / "transactions.parquet", index=False)
+    # df.to_parquet(CFG["OUTPUT_DIR"] / "transactions.parquet", index=False)
     return df
 
 # -------------------------------

@@ -7,21 +7,17 @@ pd.options.display.max_columns = 100
 # -----------------------------------------------
 # LOAD DATA
 # -----------------------------------------------
-df = pd.read_parquet("data/clean_fintech_data.parquet")
+df = pd.read_parquet("data/cleaned_data.parquet")
 df_feat = df.copy()
 
 # -----------------------------------------------
-# TIME FEATURES
+# TIME FEATURES    "these are helpers and groupers"
 # -----------------------------------------------
 df_feat["month"] = df_feat["created_at"].dt.to_period("M")
-df_feat["txn_hour"] = df_feat["created_at"].dt.hour
-df_feat["txn_day"] = df_feat["created_at"].dt.date
-
-# -----------------------------------------------
-# FLAGS
-# -----------------------------------------------
+df_feat["day"] = df_feat["created_at"].dt.date
+df_feat["hour"] = df_feat["created_at"].dt.hour
+latest_date = df_feat["created_at"].max()
 df_feat["is_topup"] = (df_feat["txn_type"] == "TOPUP").astype(int)
-df_feat["is_high_txn"] = (df_feat["amount"] > 10000).astype(int)
 
 # -----------------------------------------------
 # GROUPING
@@ -29,209 +25,165 @@ df_feat["is_high_txn"] = (df_feat["amount"] > 10000).astype(int)
 grp = df_feat.groupby("user_id")
 grp_month = df_feat.groupby(["user_id", "month"])
 
-# -----------------------------------------------
-# BASIC AGGREGATIONS 
-# -----------------------------------------------
-user_df = grp.agg(
+
+
+
+
+user_behavior_yearly = grp.agg(
     total_txn_count=("txn_id", "count"),
-    total_spend_npr=("amount", "sum"),
+    active_days=("day", "nunique"),
+    total_spend=("amount", "sum"), 
     avg_txn_value=("amount", "mean"),
-    max_txn=("amount", "max"),
-    active_days=("txn_day", "nunique"),
-    txn_types=("txn_type", "nunique"),
-    channels=("channel", "nunique"),
-).reset_index()
-
-# -----------------------------------------------
-# RECENCY & ACCOUNT AGE
-# -----------------------------------------------
-latest_date = df_feat["created_at"].max()
-
-last_txn = grp["created_at"].max()
-first_reg = grp["registration_date"].first()
-
-user_df["recency_days"] = (latest_date - user_df["user_id"].map(last_txn)).dt.days
-user_df["account_age_days"] = (latest_date - user_df["user_id"].map(first_reg)).dt.days
-
-# -----------------------------------------------
-# ACTIVE RATIO (SAFE)
-# -----------------------------------------------
-user_df["active_ratio"] = np.where(
-    user_df["account_age_days"] > 0,
-    user_df["active_days"] / user_df["account_age_days"],
-    0
+    max_txn_value=("amount", "max"),
+    last_txn=("created_at", "max"),    #helper column for recency
+    first_reg = ("registration_date","min"),  #helper column for account age
+    unique_channels_used=("channel", "nunique"),
+    unique_receivers=("receiver_user_id", "nunique"), 
+    unique_merchants=("merchant_id", "nunique"),
+    total_load=("amount", lambda x: x[df_feat.loc[x.index, "is_topup"] == 1].sum()),
+    actual_spend=("amount", lambda x: x[df_feat.loc[x.index, "is_topup"] == 0].sum()),
+    std_txn_value=("amount", "std"),
+    max_txns_in_single_day=("day", lambda x: x.value_counts().max()),
+    failed_txn_count=("status", lambda x: (x == "FAILED").sum()), 
+    success_txn_count=("status", lambda x: (x == "SUCCESS").sum()),
+    last_topup_date=("created_at", lambda x: x[df_feat.loc[x.index, "is_topup"] == 1].max())
 )
 
-# -----------------------------------------------
-# MONTHLY FEATURES
-# -----------------------------------------------
-monthly_txn = grp_month.size()
 
-user_df["txn_freq_per_month"] = monthly_txn.groupby("user_id").mean().values
-user_df["txn_freq_std"] = monthly_txn.groupby("user_id").std().fillna(0).values
-
-# -----------------------------------------------
-# FINANCIAL FEATURES (OPTIMIZED)
-# -----------------------------------------------
-topup_df = df_feat[df_feat["is_topup"] == 1]
-spend_df = df_feat[df_feat["is_topup"] == 0]
-
-load = topup_df.groupby("user_id")["amount"].sum()
-spend = spend_df.groupby("user_id")["amount"].sum()
-
-user_df["load"] = user_df["user_id"].map(load).fillna(0)
-user_df["spend"] = user_df["user_id"].map(spend).fillna(0)
-
-user_df["spend_to_load_ratio"] = np.where(
-    user_df["load"] > 0,
-    user_df["spend"] / user_df["load"],
+user_behavior_yearly["recency_days"] = (latest_date - user_behavior_yearly["last_txn"]).dt.days
+user_behavior_yearly["account_age_days"] = (latest_date - user_behavior_yearly["first_reg"]).dt.days   #optional feature
+user_behavior_yearly["active_ratio"] = np.where( user_behavior_yearly["account_age_days"] > 0, 
+                                                user_behavior_yearly["active_days"] / user_behavior_yearly["account_age_days"],
+                                                  0
+                                                )       #optional feature
+user_behavior_yearly['receiver_diversity'] = user_behavior_yearly['unique_receivers'] / user_behavior_yearly['total_txn_count']
+user_behavior_yearly["spend_to_load_ratio"] = np.where(user_behavior_yearly["total_load"] > 0,
+                                                       user_behavior_yearly["actual_spend"] / user_behavior_yearly["total_load"],
+                                                       0
+                                                       )
+user_behavior_yearly["balance_volatility_score"] = np.where(user_behavior_yearly["avg_txn_value"] > 0,
+                                                            user_behavior_yearly["std_txn_value"] / user_behavior_yearly["avg_txn_value"],
+                                                            0
+                                                        )
+user_behavior_yearly["txn_per_active_day"] = np.where(
+    user_behavior_yearly["active_days"] > 0,
+    user_behavior_yearly["total_txn_count"] / user_behavior_yearly["active_days"],
     0
 )
+user_behavior_yearly["failed_txn_ratio"] = user_behavior_yearly["failed_txn_count"] / user_behavior_yearly["total_txn_count"]
+user_behavior_yearly["success_txn_ratio"] = user_behavior_yearly["success_txn_count"] / user_behavior_yearly["total_txn_count"]
+user_behavior_yearly["days_since_last_topup"] = (
+    latest_date - user_behavior_yearly["last_topup_date"]
+).dt.days
 
-# Wallet features
-wallet_cols = grp[["balance", "total_loaded_npr", "total_spent_npr"]].first()
-user_df = user_df.merge(wallet_cols, on="user_id", how="left")
+# handle users with no topup
+user_behavior_yearly["days_since_last_topup"] = user_behavior_yearly["days_since_last_topup"].fillna(-1)
 
-# -----------------------------------------------
-# RISK FEATURES (FAST)
-# -----------------------------------------------
-status_counts = df_feat.groupby(["user_id", "status"]).size().unstack(fill_value=0)
 
-failed = status_counts.get("FAILED", 0)
-total = status_counts.sum(axis=1)
-
-user_df["failed_txn_rate"] = user_df["user_id"].map(failed / total).fillna(0)
-user_df["high_value_ratio"] = grp["is_high_txn"].mean().values
-
-# -----------------------------------------------
-# TREND FEATURE
-# -----------------------------------------------
-monthly_spend = grp_month["amount"].sum()
-
-def calc_trend(x):
-    if len(x) > 1:
-        return np.polyfit(range(len(x)), x, 1)[0]
-    return 0
-
-trend = monthly_spend.groupby("user_id").apply(calc_trend)
-user_df["spend_trend"] = trend.values
-
-# -----------------------------------------------
-# NEW PAYEE RATE (OPTIMIZED)
-# -----------------------------------------------
-payee_counts = df_feat.groupby("user_id")["receiver_user_id"].nunique()
-txn_counts = df_feat.groupby("user_id")["txn_id"].count()
-
-user_df["new_payee_rate"] = (
-    user_df["user_id"].map(payee_counts) /
-    user_df["user_id"].map(txn_counts)
-).fillna(0)
-
-# -----------------------------------------------
-# CHANNEL RATIOS
-# -----------------------------------------------
-channel_ratio = df_feat.pivot_table(
+# TRANSACTION TYPES RATIOS (cashout,topup,p2p,merchant pay)
+txn_type_counts = df_feat.pivot_table(
     index="user_id",
-    columns="channel",
+    columns="txn_type",
     values="txn_id",
     aggfunc="count",
     fill_value=0
 )
 
-channel_ratio = channel_ratio.div(channel_ratio.sum(axis=1), axis=0)
-channel_ratio.columns = [f"channel_{c}_ratio" for c in channel_ratio.columns]
+txn_type_ratio = txn_type_counts.div(txn_type_counts.sum(axis=1), axis=0)
+txn_type_ratio = txn_type_ratio.add_prefix("txn_type_").add_suffix("_ratio")
+user_behavior_yearly = user_behavior_yearly.merge(
+    txn_type_ratio, 
+    left_index=True, 
+    right_index=True, 
+    how="left"
+)
 
-user_df = user_df.merge(channel_ratio, on="user_id", how="left")
 
-# -----------------------------------------------
-# IS ACTIVE FLAG (for RFM)
-# -----------------------------------------------
-user_df["is_active"] = (user_df["recency_days"] <= 30).astype(int)
 
-# -----------------------------------------------
-# CLEANING (CRITICAL FIXES)
-# -----------------------------------------------
-user_df = user_df.replace([np.inf, -np.inf], np.nan)
+#==================Monthlty features==================
 
-# Cap extreme values
-user_df["spend_to_load_ratio"] = user_df["spend_to_load_ratio"].clip(0, 10)
+# Calculate stats per user per month
+user_behavior_monthly = grp_month.agg(
+    txn_count=("txn_id", "count"),
+    hour_dispersion=("hour", "std") # Standard deviation of the hour (0 = same hour every time)
+)
 
-# Fill NaNs
+
+user_behavior_monthly["txn_count_zscore"] = (
+    user_behavior_monthly.groupby("user_id")["txn_count"]
+    .transform(lambda x: (x - x.mean()) / x.std() if x.std() > 0 else 0)
+)
+
+#merging monthly features back to yearly
+user_behavior_yearly["avg_monthly_txn_freq"] = user_behavior_monthly.groupby("user_id")["txn_count"].mean()
+user_behavior_yearly["time_dispersion_index"] = user_behavior_monthly.groupby("user_id")["hour_dispersion"].mean()
+user_behavior_yearly["max_monthly_spike_zscore"] = user_behavior_monthly.groupby("user_id")["txn_count_zscore"].max()
+user_behavior_yearly["velocity_spike_index"] = np.where(
+    user_behavior_yearly["avg_monthly_txn_freq"] > 0,
+    user_behavior_yearly["max_txns_in_single_day"] / user_behavior_yearly["avg_monthly_txn_freq"],
+    0
+)
+
+
+# right before CLEANUP & SCALING section
+user_clv_df = user_behavior_yearly.copy()
+user_clv_df.to_parquet("clv_dataset.parquet", index=False)
+
+
+#============CLEANUP & SCALING==================
+
+# List of helper/date columns to remove
+drop_cols = ["last_txn", "first_reg", "last_topup_date"]
+user_df = user_behavior_yearly.drop(columns=drop_cols)
+
+# 1. Fill NaNs (important for the ratios and z-scores)
 user_df = user_df.fillna(0)
 
-# -----------------------------------------------
-# DROP USELESS FEATURES
-# -----------------------------------------------
-user_df.drop([
-    "txn_types",
-    "channels",
-    "load",
-    "spend"
-], axis=1, inplace=True)
+# 2. Replace Inf (caused by divisions) with a high cap or 0
+user_df = user_df.replace([np.inf, -np.inf], 0)
 
-# -----------------------------------------------
-# LOG TRANSFORM
-# -----------------------------------------------
+# 3. Log Transform skewed features
 log_cols = [
-    "total_spend_npr",
-    "avg_txn_value",
-    "max_txn",
-    "txn_freq_per_month",
-    "recency_days",
-    "spend_to_load_ratio",
-    "total_txn_count"
+    "total_spend", "avg_txn_value", "max_txn_value", 
+    "total_load", "actual_spend", "total_txn_count",
+    "avg_monthly_txn_freq", "recency_days", "account_age_days"
 ]
 
 for col in log_cols:
+    # Use log1p to handle 0 values safely
     user_df[col] = np.log1p(user_df[col])
 
-# -----------------------------------------------
-# BINARY FLAGS
-# -----------------------------------------------
-user_df["has_failed_txn"] = (user_df["failed_txn_rate"] > 0).astype(int)
-user_df["has_high_value_txn"] = (user_df["high_value_ratio"] > 0).astype(int)
+# 4. Clip Ratios (prevents 1 or 2 extreme errors from ruining the scaling)
+ratio_cols = [c for c in user_df.columns if "ratio" in c]
+for col in ratio_cols:
+    user_df[col] = user_df[col].clip(0, 1)
 
-# Clip
-user_df["failed_txn_rate"] = user_df["failed_txn_rate"].clip(0, 0.5)
-user_df["high_value_ratio"] = user_df["high_value_ratio"].clip(0, 0.8)
+# Reset index to keep user_id safe
+user_df = user_df.reset_index()
 
-# -----------------------------------------------
-# SCALING
-# -----------------------------------------------
-
-binary_cols = ["is_active", "has_failed_txn", "has_high_value_txn"]
-
-X = user_df.drop("user_id", axis=1)
-
-X_num = X.drop(columns=binary_cols)
-X_bin = X[binary_cols]
+# Separate features from ID to do scaling
+X = user_df.drop(columns=["user_id"])
 
 scaler = StandardScaler()
-X_scaled_num = scaler.fit_transform(X_num)
+X_scaled = scaler.fit_transform(X)
 
-X_scaled_df = pd.DataFrame(X_scaled_num, columns=X_num.columns)
+# Convert back to DataFrame
+X_final = pd.DataFrame(X_scaled, columns=X.columns)
+X_final["user_id"] = user_df["user_id"]      #merging user_id back
 
-# Add binary features back WITHOUT scaling
-X_scaled_df[binary_cols] = X_bin.reset_index(drop=True)
-X_scaled_df["user_id"] = user_df["user_id"].values
-cols = ["user_id"] + [c for c in X_scaled_df.columns if c != "user_id"]
-X_scaled_df = X_scaled_df[cols]
+def validate_data(df):
+    print(f"Shape: {df.shape}")
+    print(f"Nulls found: {df.isnull().sum().sum()}")
+    print(f"Infs found: {np.isinf(df.select_dtypes(include='number')).sum().sum()}")
+    # Check if scaling worked (mean should be ~0, std should be ~1)
+    print(f"Average Mean: {df.select_dtypes(include='number').mean().mean():.4f}")
+    
+validate_data(X_final)
 
+# Downcast to float32 to save 50% memory
+for col in X_final.select_dtypes(include="float64").columns:
+    X_final[col] = X_final[col].astype("float32")
 
-# Memory optimization
-for col in X_scaled_df.select_dtypes(include="float64").columns:
-    X_scaled_df[col] = X_scaled_df[col].astype("float32")
+X_final.to_parquet("data/featured_dataset.parquet", index=False)
 
-# -----------------------------------------------
-# SAVE
-# -----------------------------------------------
-X_scaled_df.to_parquet("data/scaled_features.parquet", index=False)
-X_scaled_df.to_csv("scaled_features.csv", index=False)
-
-
-# -----------------------------------------------
-# VALIDATION
-# -----------------------------------------------
-print("Shape:", X_scaled_df.shape)
-print("Means:\n", X_scaled_df.select_dtypes(include='number').mean())
-print("Std:\n", X_scaled_df.select_dtypes(include='number').std())
+X_final.to_csv("featured_dataset.csv", index=False)

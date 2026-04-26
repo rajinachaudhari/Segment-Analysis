@@ -1,63 +1,40 @@
-# Step 1: Understanding the Problem and the Data
-# Step 2: Importing and Inspecting the Data
-# Step 3: Handling Missing Data
-# Step 4: Exploring Data Characteristics
+
 
 import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
 from pathlib import Path
 
-
-
-
-#step 1 and 2:
-
+# -----------------------------------------------
+# LOAD DATA
+# -----------------------------------------------
 df = pd.read_parquet("data/final_dataset.parquet")
 
 pd.options.display.max_columns = 100
 
-
 print(df.head())
-# print(df.tail())
-
-
-# What variables are present in the dataset and what do they represent?
 print(df.info())
-# What types of data are available (numerical, categorical, text etc.)?
-# print(df.dtypes)  #same result as of info()
-# Are there any data quality issues or limitations?
-print(df.isnull().sum())  #finds the total number of null value in each column by adding number of true values(boolean values) given by isnull()
-
-
+print(df.isnull().sum())
 print(df.shape)
 print(df.describe())
 
 print("\nFAILED TXNS:", df["status"].value_counts().get("FAILED", 0))
 
-
-# DUPLICATE CHECK
-
+# -----------------------------------------------
+# DATA CHECKS
+# -----------------------------------------------
 dup_count = df["txn_id"].duplicated().sum()
 print("\nDuplicate txn_id:", dup_count)
-
-# NEGATIVE VALUE CHECK
 
 neg_amount = (df["amount"] < 0).sum()
 print("Negative transactions:", neg_amount)
 
-
-
-
-# #step 4:
-
-
-# #step4.1:check data distribution 
-
+# -----------------------------------------------
+# VISUALIZATION SETUP
+# -----------------------------------------------
 output_dir = Path("visuals")
 raw_dir = output_dir / "raw_data_visuals"
 raw_dir.mkdir(parents=True, exist_ok=True)
-
 
 numeric_cols = df.select_dtypes(include=["int64", "float64"]).columns.tolist()
 
@@ -73,7 +50,9 @@ categorical_cols = [
 print("\nNumeric columns:", numeric_cols)
 print("Categorical columns:", categorical_cols)
 
-# Split columns by type
+# -----------------------------------------------
+# SUBPLOT FUNCTION
+# -----------------------------------------------
 def create_subplot_grid(total_plots, max_cols=3, figsize_per_plot=(6, 4)):
     cols = min(max_cols, max(1, total_plots))
     rows = int(np.ceil(total_plots / cols))
@@ -85,12 +64,11 @@ def create_subplot_grid(total_plots, max_cols=3, figsize_per_plot=(6, 4)):
     axes = np.array(axes).reshape(-1)
     return fig, axes
 
-
-
-
+# -----------------------------------------------
+# NUMERIC VISUALS
+# -----------------------------------------------
 if numeric_cols:
-    # Dashboard 1: Boxplots for all numeric columns
-    fig, axes = create_subplot_grid(len(numeric_cols), max_cols=3, figsize_per_plot=(6, 4))
+    fig, axes = create_subplot_grid(len(numeric_cols))
     fig.suptitle("Boxplots for Numeric Columns", fontsize=18)
 
     for ax, col in zip(axes, numeric_cols):
@@ -101,29 +79,27 @@ if numeric_cols:
         ax.axis("off")
 
     plt.tight_layout(rect=[0, 0, 1, 0.97])
-    fig.savefig(raw_dir / "boxplot_dashboard.png", dpi=150, bbox_inches="tight")
+    fig.savefig(raw_dir / "boxplot_dashboard.png", dpi=150)
     plt.show()
 
-    # Dashboard 2: Histograms for all numeric columns
-    fig, axes = create_subplot_grid(len(numeric_cols), max_cols=3, figsize_per_plot=(6, 4))
+    fig, axes = create_subplot_grid(len(numeric_cols))
     fig.suptitle("Histograms for Numeric Columns", fontsize=18)
 
     for ax, col in zip(axes, numeric_cols):
         ax.hist(df[col], bins=30)
         ax.set_title(col)
-        
+
     for ax in axes[len(numeric_cols):]:
         ax.axis("off")
 
     plt.tight_layout(rect=[0, 0, 1, 0.97])
-    fig.savefig(raw_dir / "histogram_dashboard.png", dpi=150, bbox_inches="tight")
+    fig.savefig(raw_dir / "histogram_dashboard.png", dpi=150)
     plt.show()
 
-  
-
+# -----------------------------------------------
+# CATEGORICAL VISUALS
+# -----------------------------------------------
 if categorical_cols:
-    # Dashboard 3: Bar plots for all categorical columns
-   if categorical_cols:
     fig, axes = create_subplot_grid(len(categorical_cols), max_cols=2)
     fig.suptitle("Categorical Distributions", fontsize=18)
 
@@ -140,51 +116,58 @@ if categorical_cols:
     fig.savefig(raw_dir / "categorical_bar_dashboard.png")
     plt.show()
 
-    
+# -----------------------------------------------
+# CLEANING
+# -----------------------------------------------
 
-#==================
-#CLEANING STEPS
-#==================
-
+# Convert to datetime
 df["registration_date"] = pd.to_datetime(df["registration_date"])
 
+# Drop columns (wallet_id is unwanted)
+cols_to_drop = [ "wallet_id"]
+df = df.drop(columns=cols_to_drop)
 
-
-# NOTE:
-# merchant_id & receiver_user_id are STRUCTURAL NULLS
-# → do NOT drop or impute with mean
-
-# -------------------------------
-# CREATE HELPFUL FLAGS FOR MODELING MISSING VALUES
-# -------------------------------
-df["is_merchant_txn"] = df["merchant_id"].notnull().astype(int)
-df["is_p2p_txn"] = df["receiver_user_id"].notnull().astype(int)
-df["is_success"] = (df["status"] == "SUCCESS").astype(int)
-
-#  fill for modeling convenience
-df["merchant_id"] = df["merchant_id"].fillna("NO_MERCHANT")
-df["receiver_user_id"] = df["receiver_user_id"].fillna("NO_RECEIVER")
-
-
-# -------------------------------
-# SORT DATA
-# -------------------------------
+# Sort
 df = df.sort_values("created_at")
 
-# -------------------------------
-# SAVE CLEAN DATA
-# -------------------------------
-df.to_parquet("data/clean_fintech_data.parquet", index=False)
+#memory optimization
 
-# -------------------------------
+start_mem = df.memory_usage(deep=True).sum() / 1024**2
+
+for col in df.columns:
+    col_type = df[col].dtype
+
+    if col_type == "float64":
+        df[col] = pd.to_numeric(df[col], downcast="float")
+
+    elif col_type == "int64":
+        df[col] = pd.to_numeric(df[col], downcast="integer")
+
+end_mem = df.memory_usage(deep=True).sum() / 1024**2
+
+print(f"\nMemory usage reduced from {start_mem:.2f} MB to {end_mem:.2f} MB")
+
+categorical_cols = [
+    "kyc_level",
+    "account_type",
+    "txn_type",
+    "status",
+    "channel",
+    "is_frozen"
+]
+
+for col in categorical_cols:
+    df[col] = df[col].astype("category")
+
+# -----------------------------------------------
+# SAVE CLEAN DATA
+# -----------------------------------------------
+df.to_parquet("data/cleaned_data.parquet", index=False)
+df.to_csv("cleaned_data.csv", index=False)
+
+# -----------------------------------------------
 # FINAL INFO
-# -------------------------------
+# -----------------------------------------------
 print("\nFinal dataset info:")
 df.info()
 
-# -------------------------------
-# NOTE
-# -------------------------------
-# Outliers are NOT removed because:
-# - High-value transactions are realistic in fintech
-# - Important for fraud detection / segmentation later
